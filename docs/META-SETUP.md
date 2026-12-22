@@ -60,7 +60,7 @@ comment that keyword. Within about a minute DMLand replies and sends the DM.
 |---|---|
 | "Application does not have permission" (code 10) | The system user is missing a permission on the Instagram account, usually **Insights**, **Messages** or **Community activity**. |
 | The DM does not arrive | The comment is older than 7 days, or the person's privacy settings block message requests. |
-| Meta pauses sending | You hit the hourly limit. DMLand waits (10 minutes, or 60 if Meta flags spam) and retries. |
+| Meta pauses sending | You hit a Meta limit. DMLand waits (10 minutes, or 60 if Meta flags spam) and retries. If the error is `#4`, also connect the Facebook Page linked to your Instagram account: DMs then go through the Page and avoid the app limit. |
 | Account will not connect | The account is not Professional, or is not inside your Business Portfolio. |
 | "Ask for a follow first" always sends the resource without checking | DMLand cannot check followers. Connect the **Facebook Page linked to the Instagram account** in DMLand too (see Facebook Page below); Meta only answers the follower check with that Page's token. The log shows *Could not check whether they follow…* with Meta's error. |
 

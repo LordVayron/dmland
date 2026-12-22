@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 process.env.DB_FILE = ':memory:';
 const { run, get, all } = await import('../src/db.mjs');
-const { handleComment, throttle, DEFAULT_FOLLOW, DEFAULT_FOLLOW_RETRY, FOLLOW_BUTTON, FOLLOW_HINT, drySender } = await import('../src/engine.mjs');
+const { handleComment, channelPause, DEFAULT_FOLLOW, DEFAULT_FOLLOW_RETRY, FOLLOW_BUTTON, FOLLOW_HINT, drySender } = await import('../src/engine.mjs');
 const { pollDMs, captureCounts } = await import('../src/capture.mjs');
 const { automationFields } = await import('../src/automations.mjs');
 const { analytics } = await import('../src/analytics.mjs');
@@ -95,8 +95,8 @@ assert.ok(out.at(-1)[2].includes('https://x.com/g'));
 await comment(ig, 'C4', 'U4'); follows.U4 = true; out.length = 0;
 const tap4 = msg('U4', 'I follow you', 3000);
 await pollDMs(deps([conv(tap4)], { isFollower: async () => { throw Object.assign(new Error('Application request limit reached'), { code: 4 }); } }));
-assert.equal(get("SELECT status FROM captures WHERE igsid='U4'").status, 'waiting_follow'); assert.ok(throttle.until > Date.now());
-throttle.until = 0;
+assert.equal(get("SELECT status FROM captures WHERE igsid='U4'").status, 'waiting_follow'); assert.ok([...channelPause.values()].some((t) => t > Date.now()));
+channelPause.clear();
 await pollDMs(deps([conv(tap4)]));
 assert.equal(get("SELECT status FROM captures WHERE igsid='U4'").status, 'done', 'the same tap is handled after the pause');
 

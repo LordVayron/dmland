@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 process.env.DB_FILE = ':memory:';
 const { run, get, all } = await import('../src/db.mjs');
 const { pollOnce } = await import('../src/poller.mjs');
-const { throttle } = await import('../src/engine.mjs');
+const { channelPause } = await import('../src/engine.mjs');
 
 const iso = (msAgo) => new Date(Date.now() - msAgo).toISOString().replace('Z', '+0000'); // formato de Meta
 const H = 3600e3, D = 24 * H;
@@ -53,11 +53,11 @@ const rateErr = Object.assign(new Error('Application request limit reached'), { 
 const failing = () => ({ replyToComment: async () => { throw new Error('must not happen'); }, privateReplyText: async () => { throw rateErr; }, privateReplyButton: async () => { throw rateErr; } });
 const sentBefore = sent.length;
 assert.equal(await pollOnce(deps(limited, { makeSender: failing })), 1);
-assert.ok(throttle.until > Date.now(), 'stays paused');
+assert.ok([...channelPause.values()].some((t) => t > Date.now()), 'stays paused');
 assert.equal(get("SELECT COUNT(*) n FROM runs WHERE comment_id='r1'").n, 0, 'deleted so it can be retried');
 assert.equal(sent.length, sentBefore, 'no public reply was posted');
 assert.equal(await pollOnce(deps(limited)), 0, 'paused: does not send');
-throttle.until = 0; // the pause ends
+channelPause.clear(); // the pause ends
 assert.equal(await pollOnce(deps(limited)), 1, 'after the pause it is retried');
 assert.equal(get("SELECT status FROM runs WHERE comment_id='r1'").status, 'done');
 
@@ -121,5 +121,27 @@ const before30 = perAuto('Viral');
 const onlyViral = deps([], { listComments: async (h, t, mediaId) => ({ data: mediaId === 'P2' ? avalanche : [] }) });
 assert.equal(await pollOnce(onlyViral), 0, 'the viral one reached 30 in the hour');
 assert.equal(perAuto('Viral'), before30);
+
+// A reel Meta does not let us read (deleted) does not stop the ones after it
+run("UPDATE automations SET active=0");
+for (const m of ['BROKEN', 'HEALTHY']) run(`INSERT INTO automations(channel_id,name,media_id,keywords,dm_text,delay_seconds,since) VALUES (1,?,?,'["montage"]','x',0, datetime('now','-1 hour'))`, m, m);
+const withBroken = deps([], { listComments: async (h, t, mediaId) => { if (mediaId === 'BROKEN') throw new Error('does not exist'); return { data: [mk('s1', 'montage', 60e3, 'sol')] }; } });
+assert.equal(await pollOnce(withBroken), 1, 'the healthy reel is handled');
+assert.equal(await pollOnce(withBroken), 0);
+assert.equal(all("SELECT COUNT(*) n FROM events WHERE note LIKE 'Could not read reel BROKEN%'")[0].n, 1, 'a single notice');
+
+// Meta slows Instagram down (#4): only that account pauses, the Facebook Page keeps sending
+channelPause.clear();
+run("UPDATE automations SET active=0"); run("DELETE FROM runs");
+run(`INSERT INTO automations(channel_id,name,media_id,keywords,dm_text,delay_seconds,since) VALUES (1,'IGX','IX','["montage"]','x',0, datetime('now','-1 hour'))`);
+run(`INSERT INTO automations(channel_id,name,media_id,keywords,dm_text,delay_seconds,since) VALUES (?,'FBX','FX','["montage"]','x',0, datetime('now','-1 hour'))`, pg);
+const onlyFb = deps([], { listComments: async (h, t, mediaId) => ({ data: [mk('z' + mediaId, 'montage', 60e3, 'lu' + mediaId)] }),
+  makeSender: (h, t, id, type) => (type === 'facebook' ? sender() : failing()) });
+assert.equal(await pollOnce(onlyFb), 2, 'Facebook is handled in the same cycle');
+assert.deepEqual([...channelPause.keys()], [1], 'only Instagram pauses');
+assert.equal(get("SELECT status FROM runs WHERE comment_id='zFX'").status, 'done');
+assert.equal(get("SELECT COUNT(*) n FROM runs WHERE comment_id='zIX'").n, 0, 'the Instagram one waits');
+const { getStatus } = await import('../src/poller.mjs');
+assert.equal(getStatus().pauses.length, 1);
 
 console.log('OK: poller tests passed');
