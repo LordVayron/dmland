@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 process.env.DB_FILE = ':memory:';
 const { run, get, all } = await import('../src/db.mjs');
-const { handleComment, retryDMs, RETRY_MINUTES, isTransientDm, metaError, channelPause, channelPaused, throttle } = await import('../src/engine.mjs');
+const { handleComment, retryDMs, RETRY_MINUTES, isTransientDm, metaError, channelPause, channelPaused } = await import('../src/engine.mjs');
 
 run("INSERT INTO brands(name) VALUES ('T')");
 run("INSERT INTO channels(brand_id, type, ig_user_id, username, token, host) VALUES (1,'facebook','PG1','page','tok','graph.facebook.com')");
@@ -99,12 +99,12 @@ due(); assert.equal(await retryDMs(fb, s7), 1);
 assert.equal(get("SELECT status FROM runs WHERE comment_id='G'").status, 'done');
 assert.equal(await comment('H', s7), 1, 'the comment that waited is handled');
 
-// 7) Meta's documented text for the restriction (no subcode) must pause only that account, not every account:
-// "restricted" also matches the global block check, so the order of the checks matters.
+// 7) Meta's documented text for the restriction (no subcode) must pause only that account:
+// "restricted" also matches the general block check, so the order of the checks matters.
 const s8 = { ...sender(), privateReplyText: async () => { throw Object.assign(new Error('You are temporarily restricted from sending messages'), { code: 10 }); } };
 await comment('I', s8);
 assert.ok(channelPaused(fb), 'the Page is paused');
-assert.ok(throttle.until <= Date.now(), 'the global pause is NOT used');
+assert.ok(!channelPaused(ig), 'other accounts keep going');
 assert.equal(get("SELECT status FROM runs WHERE comment_id='I'").status, 'retry', 'the run is kept, not deleted');
 
 console.log('OK: DM retry tests passed');

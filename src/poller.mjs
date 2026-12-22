@@ -2,7 +2,7 @@
 // No AI: it only queries the Meta API and reuses the same engine as the webhook.
 import { all, get, run, logEvent } from './db.mjs';
 import { apiFor } from './platform.mjs';
-import { handleComment, realSender, parseMetaTime, parseDbTime, throttle, retryDMs, channelPaused, matches } from './engine.mjs';
+import { handleComment, realSender, parseMetaTime, parseDbTime, retryDMs, channelPaused, channelPause, pauseReason, matches, isRateLimit } from './engine.mjs';
 import { pollDMs, captureCounts } from './capture.mjs';
 
 const SEVEN_DAYS = 7 * 24 * 3600 * 1000; // Meta limit for replying to a comment
@@ -44,7 +44,10 @@ function checkViral(ch, autos, comments, now) {
 const RECENT_MEDIA = 5;                   // for "all posts" automations: the latest N
 
 export const status = { enabled: false, running: false, lastRun: null, lastError: null, lastCount: 0, totalSent: 0, intervalSec: 60 };
-export const getStatus = () => ({ ...status, captures: captureCounts(), pausedUntil: throttle.until > Date.now() ? new Date(throttle.until).toISOString() : null, pauseReason: throttle.until > Date.now() ? throttle.reason : null });
+// Accounts paused by Meta, each on its own
+const pauses = () => all('SELECT id, username FROM channels').filter(channelPaused)
+  .map((ch) => ({ account: ch.username, until: new Date(channelPause.get(ch.id)).toISOString(), reason: pauseReason(ch) }));
+export const getStatus = () => ({ ...status, captures: captureCounts(), pauses: pauses() });
 
 const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 // Spaces sends 2 to 5 s apart so they do not go out in a burst.
@@ -80,6 +83,7 @@ async function fetchComments(d, ch, mediaId, cutoff) {
 }
 
 let lastTruncWarn = 0;
+const mediaErr = new Map(); // last read error of each reel, to warn only once
 
 // Processes one account. The caps (per cycle and per hour) are PER ACCOUNT, like Meta's limits.
 async function pollChannel(d, ch, now) {
@@ -104,11 +108,22 @@ async function pollChannel(d, ch, now) {
   }
   let launchedTotal = retried;
   for (const mediaId of mediaIds) {
-    if (launchedTotal >= perCycle || budget <= 0 || throttle.until > Date.now()) break;
+    if (launchedTotal >= perCycle || budget <= 0 || channelPaused(ch)) break;
     // Since when a comment matters: the more recent of "7 days ago" and the oldest activation of this reel's automations
     const sinces = autos.filter((a) => !a.media_id || a.media_id === mediaId).map((a) => parseDbTime(a.since)).filter((t) => !Number.isNaN(t));
     const cutoff = Math.max(now - SEVEN_DAYS, sinces.length ? Math.min(...sinces) : 0);
-    const { comments: raw, truncated } = await fetchComments(d, ch, mediaId, cutoff);
+    let fetched;
+    try { fetched = await fetchComments(d, ch, mediaId, cutoff); }
+    catch (e) { // a reel that was deleted, or that Meta does not return, must not stop the others
+      if (isRateLimit(e)) throw e;
+      status.lastError = `@${ch.username} reel ${mediaId}: ${e.message}`;
+      const key = `${ch.id}:${mediaId}`;
+      if (mediaErr.get(key) !== e.message) logEvent('error', `Could not read reel ${mediaId} from @${ch.username}: ${e.message}`);
+      mediaErr.set(key, e.message);
+      continue;
+    }
+    mediaErr.delete(`${ch.id}:${mediaId}`);
+    const { comments: raw, truncated } = fetched;
     if (truncated && Date.now() - lastTruncWarn > 3600e3) {
       lastTruncWarn = Date.now();
       logEvent('warn', `Reel ${mediaId} has more than ${MAX_PAGES * 50} new pending comments; they are handled in batches`);
@@ -123,7 +138,7 @@ async function pollChannel(d, ch, now) {
       cycle: 0, hour: get(`SELECT COUNT(*) n FROM runs WHERE automation_id=? AND status IN ('done','error','retry') AND created_at >= datetime('now','-1 hour')`, a.id).n }]));
     const capped = () => new Set([...slow].filter(([, u]) => u.cycle >= VIRAL.perCycle || u.hour >= VIRAL.hourly).map(([id]) => id));
     for (const c of comments) {
-      if (launchedTotal >= perCycle || budget <= 0 || throttle.until > Date.now()) break;
+      if (launchedTotal >= perCycle || budget <= 0 || channelPaused(ch)) break;
       const launched = handleComment(
         ch,
         { id: c.id, text: c.text, timestamp: c.timestamp, username: c.username,
@@ -145,7 +160,6 @@ async function pollChannel(d, ch, now) {
 export async function pollOnce(deps = {}) {
   const d = { ...defaults, ...deps };
   const now = deps.now ?? Date.now();
-  if (throttle.until > now) return 0; // Meta asked for a pause
   let total = 0;
   const channels = all("SELECT * FROM channels WHERE token IS NOT NULL AND ig_user_id NOT LIKE 'demo_%'");
   for (const ch of channels) {

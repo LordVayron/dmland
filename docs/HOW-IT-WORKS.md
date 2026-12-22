@@ -47,7 +47,10 @@ Good to know:
 | One reply per comment | The same comment is never answered twice |
 | Own comments | Ignored |
 | Only new comments | An automation only answers comments posted after it was activated |
-| Meta pauses sending | DMLand pauses 10 min (60 min if Meta flags spam) and retries; pending comments are not lost |
+| Meta pauses sending | DMLand pauses **only that account** for 10 min (60 min if Meta flags spam) and retries; pending comments are not lost |
+| App request limit (`#4`) | Meta also limits the processing time of your app, and Instagram DMs use it up quickly. If the Facebook Page linked to the Instagram account is connected too, DMs go through the Page and avoid that limit |
+| A post Meta cannot return (deleted) | It is skipped with one warning; the other posts keep being read |
+| Health check | `npm run check` tells you if DMLand is off, if comments are waiting too long or if Meta paused an account. It only reads |
 | Meta rejects one DM temporarily | The run shows **Retrying** and is retried after 2, 10 and 30 min; after that it becomes an error |
 | Error details | Every failed DM stores Meta's code, e.g. `(#10/1893063)`, so the exact cause can be looked up in Meta's error codes |
 | Message size | 1000 bytes per DM (Meta limit) |
@@ -119,6 +122,7 @@ Raising them is at your own risk: Meta's real limit is unknown. If your Page get
 ```
 src/server.mjs      HTTP server, dashboard API, Basic auth
 src/poller.mjs      reads comments and DM replies on a timer
+src/dmtoken.mjs     route for Instagram DMs (linked Page)
 src/engine.mjs      matching, sending, rate limits, pause logic
 src/capture.mjs     email capture and follow gate conversation
 src/stats.mjs       daily snapshots, insights, uptime

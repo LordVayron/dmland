@@ -4,8 +4,9 @@
 // Meta only lets you write to someone within 24 h of their last message: exactly what we use.
 import { all, get, run, logEvent } from './db.mjs';
 import { apiFor } from './platform.mjs';
-import { fill, json, addTag, isRateLimit, isBlocked, throttle, parseMetaTime, withUtm, DEFAULT_RETRY, DEFAULT_ASK, DEFAULT_FOLLOW_RETRY, FOLLOW_BUTTON } from './engine.mjs';
+import { fill, json, addTag, isRateLimit, isBlocked, channelPaused, pauseChannel, parseMetaTime, withUtm, DEFAULT_RETRY, DEFAULT_ASK, DEFAULT_FOLLOW_RETRY, FOLLOW_BUTTON } from './engine.mjs';
 import * as meta from './meta.mjs';
+import { withDmToken } from './dmtoken.mjs';
 
 const EXPIRE_DAYS = 3;          // if they do not answer in 3 days, stop watching
 const MAX_LOOKUPS = 10;         // individual lookups per cycle (Meta: 2 calls/second per account)
@@ -27,13 +28,14 @@ export const captureCounts = () => {
   return { waiting: n('waiting'), gotEmail: n('got_email'), waitingFollow: n('waiting_follow') };
 };
 
+const dm = (host, token, id, type, send) => (type === 'facebook' ? send(token, id) : withDmToken(host, token, id, send));
 // The last argument of each call is the account's platform ('instagram' | 'facebook').
 const defaults = {
   listConversations: (host, token, id, limit, type) => apiFor(type).listConversations(host, token, id, limit),
   conversationByUser: (host, token, id, userId, type) => apiFor(type).conversationByUser(host, token, id, userId),
-  sendText: (host, token, id, to, text, type) => apiFor(type).sendText(host, token, id, to, text),
-  sendButton: (host, token, id, to, text, title, url, type) => apiFor(type).sendButton(host, token, id, to, text, title, url),
-  sendQuick: (host, token, id, to, text, replies) => meta.sendQuick(host, token, id, to, text, replies),
+  sendText: (host, token, id, to, text, type) => dm(host, token, id, type, (tk, from) => apiFor(type).sendText(host, tk, from, to, text)),
+  sendButton: (host, token, id, to, text, title, url, type) => dm(host, token, id, type, (tk, from) => apiFor(type).sendButton(host, tk, from, to, text, title, url)),
+  sendQuick: (host, token, id, to, text, replies) => withDmToken(host, token, id, (tk, from) => meta.sendQuick(host, tk, from, to, text, replies)),
   isFollower: (host, token, igsid) => meta.isFollower(host, token, igsid),
   pause: () => sleep(600),
 };
@@ -66,7 +68,7 @@ function saveEmail(capture, automation, email) {
 
 // Sends the resource (final DM). Returns true if it went out or is definitively settled.
 async function sendResource(d, ch, capture, automation, okNote = null) {
-  if (throttle.until > Date.now()) return false; // Meta asked for a pause: retry on the next cycle
+  if (channelPaused(ch)) return false; // Meta asked for a pause: retry on the next cycle
   const vars = { username: capture.username || '', first_name: capture.username || '' };
   const text = withUtm(fill(automation.dm_text, vars), automation, ch.type);
   const buttonUrl = withUtm(automation.button_url, automation, ch.type);
@@ -80,8 +82,8 @@ async function sendResource(d, ch, capture, automation, okNote = null) {
   } catch (e) {
     if (isRateLimit(e) || isBlocked(e)) {
       const minutes = isBlocked(e) ? 60 : 10;
-      throttle.until = Date.now() + minutes * 60000; throttle.reason = e.message;
-      logEvent('error', `Meta paused sending (${e.message}). Pausing ${minutes} min; the resource is sent later.`);
+      pauseChannel(ch, minutes, e.message);
+      logEvent('error', `Meta paused sending from @${ch.username} (${e.message}). Pausing ${minutes} min; the resource is sent later.`);
       return false;
     }
     run("UPDATE captures SET status='failed', error=? WHERE id=?", e.message, capture.id);
@@ -95,21 +97,21 @@ async function sendResource(d, ch, capture, automation, okNote = null) {
   return true;
 }
 
-const pauseFor = (e) => { const minutes = isBlocked(e) ? 60 : 10; throttle.until = Date.now() + minutes * 60000; throttle.reason = e.message;
-  logEvent('error', `Meta paused sending (${e.message}). Pausing ${minutes} min; it is retried later.`); };
+const pauseFor = (ch, e) => { const minutes = isBlocked(e) ? 60 : 10; pauseChannel(ch, minutes, e.message);
+  logEvent('error', `Meta paused sending from @${ch.username} (${e.message}). Pausing ${minutes} min; it is retried later.`); };
 
 // Follow step: the person wrote to us (tapped the button or replied). If they follow, the normal flow continues:
 // in email mode they are asked for their email; otherwise the resource goes out. If we could not tell, it is sent
 // anyway (nobody is lost).
 async function handleFollow(d, ch, capture, automation, fresh) {
-  if (throttle.until > Date.now()) return;
+  if (channelPaused(ch)) return;
   const lastAt = new Date(parseMetaTime(fresh[fresh.length - 1].created_time)).toISOString();
   const mark = new Date(Math.max(Date.now(), Date.parse(lastAt))).toISOString();
   const vars = { username: capture.username || '' };
   const retryText = fill(automation.follow_retry_text || DEFAULT_FOLLOW_RETRY, vars);
   let follows;
   try { follows = await checkFollower(d, ch, capture.igsid); }
-  catch (e) { pauseFor(e); return; }
+  catch (e) { pauseFor(ch, e); return; }
   if (follows === false) {
     if (capture.retries >= MAX_FOLLOW_RETRIES) { run('UPDATE captures SET last_msg_at=? WHERE id=?', mark, capture.id); return; }
     try {
@@ -117,7 +119,7 @@ async function handleFollow(d, ch, capture, automation, fresh) {
       catch (e) { if (isRateLimit(e) || isBlocked(e)) throw e; await d.sendText(ch, capture.igsid, retryText); } // no button: same notice as text
       run('UPDATE captures SET retries=retries+1, last_msg_at=? WHERE id=?', mark, capture.id);
     } catch (e) {
-      if (isRateLimit(e) || isBlocked(e)) { pauseFor(e); return; }
+      if (isRateLimit(e) || isBlocked(e)) { pauseFor(ch, e); return; }
       run("UPDATE captures SET status='failed', error=? WHERE id=?", e.message, capture.id);
       logEvent('error', `Could not tell @${capture.username} they do not follow yet: ${e.message}`);
     }
@@ -128,7 +130,7 @@ async function handleFollow(d, ch, capture, automation, fresh) {
   if (automation.mode === 'email' && !knownEmail) {
     try { await d.sendText(ch, capture.igsid, fill(automation.ask_text || DEFAULT_ASK, vars)); }
     catch (e) {
-      if (isRateLimit(e) || isBlocked(e)) { pauseFor(e); return; }
+      if (isRateLimit(e) || isBlocked(e)) { pauseFor(ch, e); return; }
       run("UPDATE captures SET status='failed', error=? WHERE id=?", e.message, capture.id);
       logEvent('error', `Could not ask @${capture.username} for the email: ${e.message}`); return;
     }
@@ -177,7 +179,7 @@ async function handleReply(d, ch, capture, automation, msgs) {
       const mark = new Date(Math.max(Date.now(), Date.parse(lastAt))).toISOString();
       run('UPDATE captures SET retries=retries+1, last_msg_at=? WHERE id=?', mark, capture.id);
     } catch (e) {
-      if (isRateLimit(e) || isBlocked(e)) { throttle.until = Date.now() + 10 * 60000; throttle.reason = e.message; return; }
+      if (isRateLimit(e) || isBlocked(e)) { pauseChannel(ch, 10, e.message); return; }
       run("UPDATE captures SET status='failed', error=? WHERE id=?", e.message, capture.id);
       logEvent('error', `Could not ask @${capture.username} for the email again: ${e.message}`);
     }

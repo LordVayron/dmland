@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 process.env.DB_FILE = ':memory:';
 const { run, get, all } = await import('../src/db.mjs');
-const { handleComment, throttle, DEFAULT_ASK, DEFAULT_RETRY } = await import('../src/engine.mjs');
+const { handleComment, channelPause, DEFAULT_ASK, DEFAULT_RETRY } = await import('../src/engine.mjs');
 const { pollDMs, extractEmail } = await import('../src/capture.mjs');
 
 // ---- email extraction ----
@@ -105,11 +105,11 @@ await comentar(comment('C5', 'di', 'U4'), 'U4');
 const limite = Object.assign(new Error('Application request limit reached'), { code: 4 });
 await pollDMs(deps([conv(msg('U4', 'di@mail.com', 5000))], { sendText: async () => { throw limite; } }));
 assert.equal(get("SELECT status FROM captures WHERE igsid='U4'").status, 'got_email', 'stays waiting, is not lost');
-assert.ok(throttle.until > Date.now());
+assert.ok([...channelPause.values()].some((t) => t > Date.now()));
 out.length = 0;
 await pollDMs(deps([])); // paused: does not send
 assert.equal(out.length, 0);
-throttle.until = 0;
+channelPause.clear();
 await pollDMs(deps([])); // the pause ended
 assert.equal(get("SELECT status FROM captures WHERE igsid='U4'").status, 'done');
 assert.ok(out.at(-1)[2].includes('https://x.com/r'));

@@ -1,5 +1,6 @@
 import { all, get, run, logEvent } from './db.mjs';
 import { apiFor } from './platform.mjs';
+import { withDmToken } from './dmtoken.mjs';
 
 const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -66,14 +67,15 @@ export function addTag(contact, tag) {
 // `type` is the account's platform ('instagram' or 'facebook'); `igUserId` holds the Instagram account ID or the Page ID.
 export const realSender = (host, token, igUserId, type = 'instagram') => {
   const api = apiFor(type);
+  const dm = (send) => (type === 'facebook' ? send(token, igUserId) : withDmToken(host, token, igUserId, send)); // Instagram: through the linked Page
   return {
     // Follow-up messages to someone who already wrote to us (24 h window)
-    sendText: (to, text) => api.sendText(host, token, igUserId, to, text),
-    sendButton: (to, text, title, url) => api.sendButton(host, token, igUserId, to, text, title, url),
+    sendText: (to, text) => dm((tk, id) => api.sendText(host, tk, id, to, text)),
+    sendButton: (to, text, title, url) => dm((tk, id) => api.sendButton(host, tk, id, to, text, title, url)),
     replyToComment: (cid, msg) => api.replyToComment(host, token, cid, msg),
-    privateReplyText: (cid, text) => api.privateReplyText(host, token, igUserId, cid, text),
-    privateReplyButton: (cid, text, title, url) => api.privateReplyButton(host, token, igUserId, cid, text, title, url),
-    privateReplyQuick: (cid, text, replies) => api.privateReplyQuick(host, token, igUserId, cid, text, replies),
+    privateReplyText: (cid, text) => dm((tk, id) => api.privateReplyText(host, tk, id, cid, text)),
+    privateReplyButton: (cid, text, title, url) => dm((tk, id) => api.privateReplyButton(host, tk, id, cid, text, title, url)),
+    privateReplyQuick: (cid, text, replies) => dm((tk, id) => api.privateReplyQuick(host, tk, id, cid, text, replies)),
   };
 };
 
@@ -98,8 +100,7 @@ export const parseDbTime = (s) => (s ? Date.parse(String(s).replace(' ', 'T') + 
 // quiet: does not log "duplicate" events (used by the periodic read, which checks the same comments every minute)
 // skip: ids of automations that must not take this comment for now (they reached their pace limit); the comment waits.
 export function handleComment(channel, comment, { sender, dry = false, instant = false, quiet = false, skip = null } = {}) {
-  if (!dry && throttle.until > Date.now()) return []; // Meta asked for a pause: nothing is sent until it ends
-  if (!dry && channelPaused(channel)) return []; // this account is restricted: its comments wait (Meta allows 7 days)
+  if (!dry && channelPaused(channel)) return []; // Meta asked this account for a pause: its comments wait (Meta allows 7 days)
   const from = comment.from || {};
   if (from.id && String(from.id) === String(channel.ig_user_id)) return []; // ignore our own comments
   if (comment.username && channel.username && comment.username === channel.username) return [];
@@ -130,14 +131,16 @@ export function handleComment(channel, comment, { sender, dry = false, instant =
   return launched;
 }
 
-// Meta limits: 750 private replies per hour per account. If Meta slows or blocks us, we pause ALL sending.
-export const throttle = { until: 0, reason: '' };
+// Meta limits: 750 private replies per hour per account. If Meta slows, blocks or restricts an account, only that account pauses.
 export const isRateLimit = (e) => [4, 17, 32, 613].includes(e.code) || /rate limit|too many|request limit/i.test(e.message || '');
 export const isBlocked = (e) => e.code === 368 || /temporarily blocked|restricted|spam/i.test(e.message || '');
 
 // Pause for ONE account (not all of them): Meta temporarily restricted its messages (#10/1893063).
 export const channelPause = new Map(); // channel id -> paused until (ms)
 export const channelPaused = (ch) => (channelPause.get(ch.id) ?? 0) > Date.now();
+const pauseReasons = new Map();
+export const pauseChannel = (ch, minutes, reason) => { channelPause.set(ch.id, Date.now() + minutes * 60000); pauseReasons.set(ch.id, reason); };
+export const pauseReason = (ch) => pauseReasons.get(ch.id) || '';
 export const isPageRestricted = (e) => e.subcode === 1893063 || /temporarily restricted from sending messages/i.test(e.message || '');
 export const RESTRICT_PAUSE_MIN = 60;
 
@@ -150,7 +153,7 @@ export const RETRY_MINUTES = [2, 10, 30];
 
 // Retries the DMs Meta rejected temporarily whose turn has come. Returns how many were attempted.
 export async function retryDMs(channel, sender, max = 5) {
-  if (throttle.until > Date.now() || channelPaused(channel)) return 0;
+  if (channelPaused(channel)) return 0;
   const due = all(`SELECT r.* FROM runs r JOIN automations a ON a.id=r.automation_id
     WHERE a.channel_id=? AND a.active=1 AND r.status='retry' AND r.retry_at <= ? ORDER BY r.retry_at LIMIT ?`, channel.id, new Date().toISOString(), max);
   for (const r of due) {
@@ -216,11 +219,11 @@ async function execute({ a, channel, comment, contact, runId, sender, instant })
       const tries = get('SELECT dm_retries FROM runs WHERE id=?', runId)?.dm_retries ?? 0;
       // Page restricted by Meta: pause only that account; this comment waits for the pause to end
       // (it does not count as an attempt; insisting during a restriction can extend it).
-      // Checked before isBlocked, whose "restricted" match would pause every account.
+      // Checked before isBlocked, whose "restricted" match would delete the run.
       if (isPageRestricted(e)) {
         const until = Date.now() + RESTRICT_PAUSE_MIN * 60000;
         const was = channelPaused(channel);
-        channelPause.set(channel.id, until);
+        pauseChannel(channel, RESTRICT_PAUSE_MIN, e.message);
         run('UPDATE runs SET dm_status=?, status=?, error=?, retry_at=? WHERE id=?', 'error', 'retry', err, new Date(until).toISOString(), runId);
         if (!was) logEvent('error', `Meta restricted messages from @${channel.username} (${err}). Pausing ${RESTRICT_PAUSE_MIN} min on that account only; comments will wait.`);
         return;
@@ -228,10 +231,9 @@ async function execute({ a, channel, comment, contact, runId, sender, instant })
       if (isRateLimit(e) || isBlocked(e)) {
         // Not marked as an error: the run is deleted so it is retried when the pause ends.
         const minutes = isBlocked(e) ? 60 : 10;
-        throttle.until = Date.now() + minutes * 60000;
-        throttle.reason = e.message;
+        pauseChannel(channel, minutes, e.message);
         run('DELETE FROM runs WHERE id=?', runId);
-        logEvent('error', `Meta paused sending (${e.message}). Pausing ${minutes} min; the comment is retried later.`);
+        logEvent('error', `Meta paused sending from @${channel.username} (${e.message}). Pausing ${minutes} min on that account only; the comment is retried later.`);
         return;
       }
       // Temporary rejection (Meta accepts it minutes later): kept for a retry instead of being given up.

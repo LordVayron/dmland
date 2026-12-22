@@ -468,7 +468,7 @@ document.addEventListener('click', () => $('#bm')?.classList.remove('open'));
 const pollPill = () => {
   const p = S.poller; if (!p) return '';
   if (!p.enabled) return '<span class="pill"><i class="dot off"></i>Comment reading · off</span>';
-  if (p.pausedUntil) return `<span class="pill" title="${esc(p.pauseReason)}"><i class="dot warn"></i>Paused by Meta until ${esc(new Date(p.pausedUntil).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))}</span>`;
+  if (p.pauses?.length) return p.pauses.map((x) => `<span class="pill" title="${esc(x.reason)}"><i class="dot warn"></i>Paused by Meta until ${esc(new Date(x.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))} · @${esc(x.account)}</span>`).join(' ');
   if (p.lastError) return `<span class="pill" title="${esc(p.lastError)}"><i class="dot bad"></i>Comment reading · error</span>`;
   return '<span class="pill"><i class="dot"></i>Comment reading · on</span>';
 };
