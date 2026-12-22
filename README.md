@@ -1,8 +1,9 @@
 <p align="center">
-  <img src="assets/banner.png" alt="DMLand: turn Instagram comments into DMs" width="100%">
+  <a href="https://getdmland.vercel.app"><img src="assets/banner.png" alt="DMLand: turn Instagram comments into DMs" width="100%"></a>
 </p>
 
 <p align="center">
+  <a href="https://getdmland.vercel.app"><img alt="Website: getdmland.vercel.app" src="https://img.shields.io/badge/website-getdmland.vercel.app-e8678a"></a>
   <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-f0693a"></a>
   <img alt="Node 24+" src="https://img.shields.io/badge/node-%E2%89%A524-9a76f5">
   <img alt="Zero dependencies" src="https://img.shields.io/badge/dependencies-0-ee6f8c">
